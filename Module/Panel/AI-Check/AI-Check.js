@@ -1,0 +1,178 @@
+/*
+ * 人工智能解锁检测 (Surge Panel)
+ * 参照 Rabbit-Spec/Surge Stream-All 面板模块的结构编写
+ *
+ * 原理：脚本发出的请求会经过 Surge 的分流规则，所以检测的是
+ * 配置里「人工智能」策略组当前节点的出口地区。
+ * 全部为未登录检测，不需要任何账号或 API Key：
+ *   - ChatGPT / Claude：请求官方 API 的 /v1/models（不带密钥）。
+ *     支持地区返回 401（提示缺密钥），不支持地区返回 403（地区错误）。
+ *   - Gemini / Meta AI / Perplexity / Grok：请求主页，
+ *     以状态码和页面中的地区不可用提示判断。
+ * 注意：主页可达不等于登录后一定可用，最终以账号地区为准。
+ */
+
+const REQUEST_HEADERS = {
+  'User-Agent':
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
+  'Accept-Language': 'en',
+}
+
+const TIMEOUT_MS = 8000
+
+;(async () => {
+  const results = await Promise.all([
+    checkOpenAI(),
+    checkClaude(),
+    checkGemini(),
+    checkMetaAI(),
+    checkPerplexity(),
+    checkGrok(),
+  ])
+
+  $done({
+    title: '人工智能解锁检测',
+    content: results.join('\n'),
+    icon: 'sparkles',
+    'icon-color': '#7D5CFF',
+  })
+})()
+
+// ---------- 通用请求 ----------
+
+function request(url, extraHeaders) {
+  return new Promise((resolve) => {
+    const headers = Object.assign({}, REQUEST_HEADERS, extraHeaders || {})
+    let settled = false
+    const timer = setTimeout(
+      () => finish({ error: 'Timeout', status: 0, data: '' }),
+      TIMEOUT_MS
+    )
+    const finish = (value) => {
+      if (!settled) {
+        settled = true
+        clearTimeout(timer)
+        resolve(value)
+      }
+    }
+    $httpClient.get({ url: url, headers: headers }, (error, response, data) => {
+      if (error) {
+        finish({ error: String(error), status: 0, data: '' })
+      } else {
+        finish({
+          error: null,
+          status: response ? response.status : 0,
+          data: data || '',
+        })
+      }
+    })
+  })
+}
+
+// 从 Cloudflare trace 响应里解析出口地区代码，如 loc=HK
+function parseLoc(data) {
+  const match = /(?:^|\n)loc=([A-Z]{2})/.exec(data || '')
+  return match ? match[1] : ''
+}
+
+function line(name, ok, region, failText) {
+  if (ok === true) {
+    return name + ': 已解锁' + (region ? ' ➟ ' + region : '')
+  }
+  if (ok === false) {
+    return name + ': ' + (failText || '地区不支持') + (region ? ' ➟ ' + region : '') + ' 🚫'
+  }
+  return name + ': 检测失败，请刷新面板'
+}
+
+// ---------- ChatGPT / OpenAI ----------
+
+async function checkOpenAI() {
+  const [trace, api] = await Promise.all([
+    request('https://chatgpt.com/cdn-cgi/trace'),
+    request('https://api.openai.com/v1/models'),
+  ])
+  const region = parseLoc(trace.data)
+  if (api.status === 401) return line('ChatGPT', true, region)
+  if (api.status === 403 && api.data.indexOf('unsupported_country') !== -1) {
+    return line('ChatGPT', false, region)
+  }
+  if (api.error === 'Timeout') return 'ChatGPT: 检测超时 🚦'
+  return line('ChatGPT', null, region)
+}
+
+// ---------- Claude / Anthropic ----------
+
+async function checkClaude() {
+  const [trace, api] = await Promise.all([
+    request('https://claude.ai/cdn-cgi/trace'),
+    request('https://api.anthropic.com/v1/models', {
+      'anthropic-version': '2023-06-01',
+    }),
+  ])
+  const region = parseLoc(trace.data)
+  // 支持地区：401 提示缺 x-api-key；不支持地区：403 Request not allowed
+  if (api.status === 401) return line('Claude', true, region)
+  if (api.status === 403) return line('Claude', false, region)
+  if (api.error === 'Timeout') return 'Claude: 检测超时 🚦'
+  return line('Claude', null, region)
+}
+
+// ---------- Gemini（网页版） ----------
+
+async function checkGemini() {
+  const res = await request('https://gemini.google.com/')
+  if (res.error === 'Timeout') return 'Gemini: 检测超时 🚦'
+  if (res.status === 200) {
+    const lower = res.data.toLowerCase()
+    if (
+      lower.indexOf('not available in your country') !== -1 ||
+      lower.indexOf('isn\'t available') !== -1
+    ) {
+      return line('Gemini', false, '')
+    }
+    return line('Gemini', true, '')
+  }
+  if (res.status === 403) return line('Gemini', false, '')
+  return line('Gemini', null, '')
+}
+
+// ---------- Meta AI ----------
+
+async function checkMetaAI() {
+  const res = await request('https://www.meta.ai/')
+  if (res.error === 'Timeout') return 'Meta AI: 检测超时 🚦'
+  if (res.status === 200) {
+    const lower = res.data.toLowerCase()
+    if (
+      lower.indexOf('not available in your country') !== -1 ||
+      lower.indexOf('not available in your region') !== -1 ||
+      lower.indexOf('isn\'t available in your') !== -1
+    ) {
+      return line('Meta AI', false, '')
+    }
+    return line('Meta AI', true, '')
+  }
+  if (res.status === 403) return line('Meta AI', false, '')
+  return line('Meta AI', null, '')
+}
+
+// ---------- Perplexity ----------
+
+async function checkPerplexity() {
+  const res = await request('https://www.perplexity.ai/')
+  if (res.error === 'Timeout') return 'Perplexity: 检测超时 🚦'
+  if (res.status === 200) return line('Perplexity', true, '')
+  if (res.status === 403) return line('Perplexity', false, '')
+  return line('Perplexity', null, '')
+}
+
+// ---------- Grok / xAI ----------
+
+async function checkGrok() {
+  const res = await request('https://grok.com/')
+  if (res.error === 'Timeout') return 'Grok: 检测超时 🚦'
+  if (res.status === 200) return line('Grok', true, '')
+  if (res.status === 403) return line('Grok', false, '')
+  return line('Grok', null, '')
+}

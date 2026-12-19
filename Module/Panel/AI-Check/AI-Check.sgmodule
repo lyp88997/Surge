@@ -1,0 +1,11 @@
+#!name=人工智能解锁检测
+#!desc=ChatGPT, Claude, Gemini, Meta AI, Perplexity, Grok Unlock Detection
+#!category=面板
+#!arguments=UPDATE_INTERVAL:600
+#!arguments-desc=UPDATE_INTERVAL 为面板自动刷新间隔（秒）。
+
+[Panel]
+ai-check = script-name=ai-check, title="人工智能解锁检测", content="请刷新面板", update-interval={{{UPDATE_INTERVAL}}}
+
+[Script]
+ai-check = type=generic, timeout=20, script-path=https://raw.githubusercontent.com/lyp88997/Surge/main/Module/Panel/AI-Check/AI-Check.js
