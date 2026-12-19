@@ -7,8 +7,11 @@
  * 全部为未登录检测，不需要任何账号或 API Key：
  *   - ChatGPT / Claude：请求官方 API 的 /v1/models（不带密钥）。
  *     支持地区返回 401（提示缺密钥），不支持地区返回 403（地区错误）。
- *   - Gemini / Meta AI / Perplexity / Grok：请求主页，
- *     以状态码和页面中的地区不可用提示判断。
+ *   - Gemini / Grok：请求主页，以页面中的地区不可用提示判断；
+ *     单独的 403 多为反爬拦截，不直接判地区不支持。
+ *   - Meta AI：请求 /ajax 接口，以 GeoBlocked 标记和主页标记判断。
+ *   - Perplexity：请求官方 API /v1/models（主页有 Cloudflare 反爬，
+ *     脚本请求常被 403，不能据此判地区不支持）。
  * 注意：主页可达不等于登录后一定可用，最终以账号地区为准。
  */
 
@@ -133,38 +136,61 @@ async function checkGemini() {
     }
     return line('Gemini', true, '')
   }
-  if (res.status === 403) return line('Gemini', false, '')
+  if (res.status === 403) return 'Gemini: 检测受限（反爬拦截）⚠️'
   return line('Gemini', null, '')
 }
 
 // ---------- Meta AI ----------
+// 判据参考 oneclickvirt/UnlockTests 的 MetaAI 检测：
+// 地区不支持时页面带 GeoBlockedErrorRoot 标记；可用时带主页标记，
+// 或 /ajax 返回 401 Authentication required。单独的 403 是反爬拦截。
 
 async function checkMetaAI() {
-  const res = await request('https://www.meta.ai/')
-  if (res.error === 'Timeout') return 'Meta AI: 检测超时 🚦'
-  if (res.status === 200) {
-    const lower = res.data.toLowerCase()
-    if (
-      lower.indexOf('not available in your country') !== -1 ||
-      lower.indexOf('not available in your region') !== -1 ||
-      lower.indexOf('isn\'t available in your') !== -1
-    ) {
+  const parse = (res) => {
+    if (/GeoBlockedErrorRoot|not (?:yet )?available in (?:your|this) country/i.test(res.data)) {
       return line('Meta AI', false, '')
     }
+    if (/AbraHomeRoot\.react|AbraHomeRootConversationQuery|HomeRootQuery|KadabraRootContainer/.test(res.data)) {
+      return line('Meta AI', true, '')
+    }
+    return null
+  }
+
+  const ajax = await request('https://www.meta.ai/ajax', {
+    Accept: 'text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8',
+  })
+  if (ajax.error === 'Timeout') return 'Meta AI: 检测超时 🚦'
+  const fromAjax = parse(ajax)
+  if (fromAjax) return fromAjax
+  if (ajax.status === 401 && ajax.data.indexOf('Authentication required') !== -1) {
     return line('Meta AI', true, '')
   }
-  if (res.status === 403) return line('Meta AI', false, '')
-  return line('Meta AI', null, '')
+
+  const home = await request('https://www.meta.ai/')
+  if (home.error === 'Timeout') return 'Meta AI: 检测超时 🚦'
+  const fromHome = parse(home)
+  if (fromHome) return fromHome
+  if (home.status === 200) return line('Meta AI', true, '')
+  return 'Meta AI: 检测受限（反爬拦截）⚠️'
 }
 
 // ---------- Perplexity ----------
+// 主页在 Cloudflare 后面，脚本请求经常被 403 反爬拦截，与地区无关；
+// 改测官方 API 的 /v1/models：可用地区返回 200 模型列表或 401。
 
 async function checkPerplexity() {
-  const res = await request('https://www.perplexity.ai/')
-  if (res.error === 'Timeout') return 'Perplexity: 检测超时 🚦'
-  if (res.status === 200) return line('Perplexity', true, '')
-  if (res.status === 403) return line('Perplexity', false, '')
-  return line('Perplexity', null, '')
+  const api = await request('https://api.perplexity.ai/v1/models')
+  if (api.error === 'Timeout') return 'Perplexity: 检测超时 🚦'
+  if (api.status === 200 || api.status === 401) return line('Perplexity', true, '')
+  if (/not (?:yet )?available|unsupported.*(?:country|region)|region.*not supported/i.test(api.data)) {
+    return line('Perplexity', false, '')
+  }
+
+  const home = await request('https://www.perplexity.ai/')
+  if (home.error === 'Timeout') return 'Perplexity: 检测超时 🚦'
+  if (home.status === 200) return line('Perplexity', true, '')
+  if (/not supported/i.test(home.data)) return line('Perplexity', false, '')
+  return 'Perplexity: 检测受限（反爬拦截）⚠️'
 }
 
 // ---------- Grok / xAI ----------
@@ -173,6 +199,7 @@ async function checkGrok() {
   const res = await request('https://grok.com/')
   if (res.error === 'Timeout') return 'Grok: 检测超时 🚦'
   if (res.status === 200) return line('Grok', true, '')
-  if (res.status === 403) return line('Grok', false, '')
+  if (res.status === 403 && /not (?:yet )?available in (?:your|this) country/i.test(res.data)) return line('Grok', false, '')
+  if (res.status === 403) return 'Grok: 检测受限（反爬拦截）⚠️'
   return line('Grok', null, '')
 }
