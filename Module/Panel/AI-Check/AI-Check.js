@@ -12,6 +12,9 @@
  *   - Meta AI：请求 /ajax 接口，以 GeoBlocked 标记和主页标记判断。
  *   - Perplexity：请求官方 API /v1/models（主页有 Cloudflare 反爬，
  *     脚本请求常被 403，不能据此判地区不支持）。
+ *   - Muse：请求 Instagram 注册页，解析页面里的 country_code，
+ *     这是 Meta 自己的 IP 地区判定（Cloudflare 的 loc 不作数，
+ *     某些 IP 段 Cloudflare 标 JP/HK、Meta 却标 CN）。
  * 注意：主页可达不等于登录后一定可用，最终以账号地区为准。
  */
 
@@ -31,6 +34,7 @@ const TIMEOUT_MS = 8000
     checkMetaAI(),
     checkPerplexity(),
     checkGrok(),
+    checkMuse(),
   ])
 
   $done({
@@ -202,4 +206,21 @@ async function checkGrok() {
   if (res.status === 403 && /not (?:yet )?available in (?:your|this) country/i.test(res.data)) return line('Grok', false, '')
   if (res.status === 403) return 'Grok: 检测受限（反爬拦截）⚠️'
   return line('Grok', null, '')
+}
+
+
+// ---------- Muse / Meta 地区判定 ----------
+// Instagram 注册页源码里的 country_code 是 Meta 对出口 IP 的地区判定，
+// 与 Muse 登录/注册时看到的地区一致。CN、MO 不在 Muse 支持名单。
+
+async function checkMuse() {
+  const res = await request('https://www.instagram.com/accounts/signup/phone/')
+  if (res.error === 'Timeout') return 'Muse: 检测超时 🚦'
+  const match = /country_code":"([A-Z]{2})"/.exec(res.data || '')
+  if (!match) return 'Muse: 检测受限（未取到地区码）⚠️'
+  const region = match[1]
+  if (region === 'CN' || region === 'MO') {
+    return line('Muse', false, region)
+  }
+  return line('Muse', true, region)
 }

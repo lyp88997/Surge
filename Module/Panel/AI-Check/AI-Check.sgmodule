@@ -1,5 +1,5 @@
 #!name=人工智能解锁检测
-#!desc=ChatGPT, Claude, Gemini, Meta AI, Perplexity, Grok Unlock Detection
+#!desc=ChatGPT, Claude, Gemini, Meta AI, Perplexity, Grok, Muse Unlock Detection
 #!category=面板
 #!arguments=UPDATE_INTERVAL:600
 #!arguments-desc=UPDATE_INTERVAL 为面板自动刷新间隔（秒）。
